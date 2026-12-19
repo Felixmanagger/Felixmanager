@@ -33,113 +33,116 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager "platform-tools" \
-                     "platforms;android-35" \
-                     "build-tools;35.0.0"
+          set -e
+          yes | sdkmanager --licenses || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
       - name: Extract project ZIP
         run: |
           set -e
 
-          test -f cbs.zip
+          echo "Mencari cbs.zip..."
 
-          mkdir -p source
-          unzip -q cbs.zip -d source
+          ZIP_FILE=$(find . \
+            -type f \
+            -iname "cbs.zip" \
+            -not -path "./.git/*" \
+            | head -n 1)
 
-          PROJECT="source/CyberCodeManagerAI"
-
-          if [ ! -d "$PROJECT" ]; then
-            echo "Folder CyberCodeManagerAI tidak ditemukan!"
-            find source -maxdepth 4 -type f
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: cbs.zip tidak ditemukan!"
+            echo "File repository:"
+            find . -maxdepth 4 -type f
             exit 1
           fi
 
-          if [ ! -f "$PROJECT/settings.gradle" ] && \
-             [ ! -f "$PROJECT/settings.gradle.kts" ]; then
-            echo "settings.gradle tidak ditemukan!"
-            find "$PROJECT" -maxdepth 2 -type f
+          echo "ZIP ditemukan: $ZIP_FILE"
+
+          mkdir -p source
+
+          unzip -q "$ZIP_FILE" -d source
+
+          echo "Mendeteksi folder project..."
+
+          PROJECT=$(find source \
+            -type f \
+            \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            -printf '%h\n' \
+            | head -n 1)
+
+          if [ -z "$PROJECT" ]; then
+            echo "ERROR: settings.gradle tidak ditemukan!"
+            find source -maxdepth 5 -type f
             exit 1
           fi
 
           if [ ! -f "$PROJECT/app/build.gradle" ] && \
              [ ! -f "$PROJECT/app/build.gradle.kts" ]; then
-            echo "Gradle app tidak ditemukan!"
+            echo "ERROR: app/build.gradle tidak ditemukan!"
+            exit 1
+          fi
+
+          if [ "$(basename "$PROJECT")" != "CyberCodeManagerAI" ]; then
+            echo "ERROR: Folder project bukan CyberCodeManagerAI: $PROJECT"
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
 
-          echo "Struktur project:"
-          find "$PROJECT" -maxdepth 3 -type f | sort
+          echo "Project ditemukan: $PROJECT"
 
       - name: Align Java and Kotlin JVM targets
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import os
-          import re
 
           project = Path(os.environ["PROJECT_DIR"])
+          p = project / "app/build.gradle"
 
-          gradle = project / "app/build.gradle"
-          if not gradle.exists():
-              gradle = project / "app/build.gradle.kts"
+          if not p.exists():
+              p = project / "app/build.gradle.kts"
 
-          text = gradle.read_text()
+          s = p.read_text()
 
-          if "compileOptions" not in text:
+          if "compileOptions" not in s:
+              pos = s.rfind("\n}")
+              if pos < 0:
+                  raise SystemExit("Blok android tidak ditemukan")
+
               config = """
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
               """
-              match = re.search(r'\bandroid\s*\{', text)
-              if match:
-                  start = match.end()
-                  depth = 1
-                  pos = start
-                  while pos < len(text) and depth:
-                      if text[pos] == '{':
-                          depth += 1
-                      elif text[pos] == '}':
-                          depth -= 1
-                      pos += 1
-                  text = text[:pos-1] + config + text[pos-1:]
+              s = s[:pos] + config + s[pos:]
 
-          if "kotlinOptions" not in text:
+          if "kotlinOptions" not in s:
+              pos = s.rfind("\n}")
               config = """
               kotlinOptions {
-                  jvmTarget = '17'
+                  jvmTarget = "17"
               }
               """
-              match = re.search(r'\bandroid\s*\{', text)
-              if match:
-                  start = match.end()
-                  depth = 1
-                  pos = start
-                  while pos < len(text) and depth:
-                      if text[pos] == '{':
-                          depth += 1
-                      elif text[pos] == '}':
-                          depth -= 1
-                      pos += 1
-                  text = text[:pos-1] + config + text[pos-1:]
+              s = s[:pos] + config + s[pos:]
 
-          gradle.write_text(text)
-
-          print("Gradle configuration updated:", gradle)
+          p.write_text(s)
+          print("Gradle configuration updated:", p)
           PY
 
       - name: Build debug APK
-        working-directory: source/CyberCodeManagerAI
         run: |
+          cd "$PROJECT_DIR"
           gradle --no-daemon --stacktrace assembleDebug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FelixManager-Monitor-debug-apk
+          name: CyberCodeManagerAI-debug-apk
           path: source/CyberCodeManagerAI/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7
