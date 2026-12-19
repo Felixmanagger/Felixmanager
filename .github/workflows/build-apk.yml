@@ -1,3 +1,4 @@
+
 name: Build FelixManager Monitor APK
 
 on:
@@ -11,6 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,49 +30,116 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platform-tools" \
+                     "platforms;android-35" \
+                     "build-tools;35.0.0"
 
       - name: Extract project ZIP
         run: |
+          set -e
+
           test -f cbs.zip
+
+          mkdir -p source
           unzip -q cbs.zip -d source
-          test -f source/CyberCodeManagerAI/app/build.gradle
+
+          PROJECT="source/CyberCodeManagerAI"
+
+          if [ ! -d "$PROJECT" ]; then
+            echo "Folder CyberCodeManagerAI tidak ditemukan!"
+            find source -maxdepth 4 -type f
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT/settings.gradle" ] && \
+             [ ! -f "$PROJECT/settings.gradle.kts" ]; then
+            echo "settings.gradle tidak ditemukan!"
+            find "$PROJECT" -maxdepth 2 -type f
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT/app/build.gradle" ] && \
+             [ ! -f "$PROJECT/app/build.gradle.kts" ]; then
+            echo "Gradle app tidak ditemukan!"
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+
+          echo "Struktur project:"
+          find "$PROJECT" -maxdepth 3 -type f | sort
 
       - name: Align Java and Kotlin JVM targets
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          p = Path('source/CyberCodeManagerAI/app/build.gradle')
-          s = p.read_text()
-          if 'sourceCompatibility JavaVersion.VERSION_17' not in s:
-              pos = s.rfind('\n}')
-              if pos < 0:
-                  raise SystemExit('Tidak menemukan penutup blok android di app/build.gradle')
-              config = '''
+          import os
+          import re
 
+          project = Path(os.environ["PROJECT_DIR"])
+
+          gradle = project / "app/build.gradle"
+          if not gradle.exists():
+              gradle = project / "app/build.gradle.kts"
+
+          text = gradle.read_text()
+
+          if "compileOptions" not in text:
+              config = """
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
                   targetCompatibility JavaVersion.VERSION_17
               }
+              """
+              match = re.search(r'\bandroid\s*\{', text)
+              if match:
+                  start = match.end()
+                  depth = 1
+                  pos = start
+                  while pos < len(text) and depth:
+                      if text[pos] == '{':
+                          depth += 1
+                      elif text[pos] == '}':
+                          depth -= 1
+                      pos += 1
+                  text = text[:pos-1] + config + text[pos-1:]
 
+          if "kotlinOptions" not in text:
+              config = """
               kotlinOptions {
                   jvmTarget = '17'
               }
-              '''
-              s = s[:pos] + config + s[pos:]
-              p.write_text(s)
-          print(p.read_text())
+              """
+              match = re.search(r'\bandroid\s*\{', text)
+              if match:
+                  start = match.end()
+                  depth = 1
+                  pos = start
+                  while pos < len(text) and depth:
+                      if text[pos] == '{':
+                          depth += 1
+                      elif text[pos] == '}':
+                          depth -= 1
+                      pos += 1
+                  text = text[:pos-1] + config + text[pos-1:]
+
+          gradle.write_text(text)
+
+          print("Gradle configuration updated:", gradle)
           PY
 
       - name: Build debug APK
         working-directory: source/CyberCodeManagerAI
-        run: gradle --no-daemon assembleDebug
+        run: |
+          gradle --no-daemon --stacktrace assembleDebug
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CyberCodeManagerAI-debug-apk
-          path: source/CyberCodeManagerAI/app/build/outputs/apk/debug/app-debug.apk
+          name: FelixManager-Monitor-debug-apk
+          path: source/CyberCodeManagerAI/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7
